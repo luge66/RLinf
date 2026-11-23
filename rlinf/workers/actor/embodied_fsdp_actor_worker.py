@@ -344,17 +344,18 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
             "advantage_mode": self.cfg.algorithm.get("advantage_mode", None),
         }
 
-        advantages_and_returns = calculate_adv_and_returns(**kwargs)
-
-        self.rollout_batch.update(advantages_and_returns)
         if kwargs["loss_mask"] is not None:
             self.rollout_batch.update({"loss_mask": kwargs["loss_mask"]})
         if kwargs["loss_mask_sum"] is not None:
             self.rollout_batch.update({"loss_mask_sum": kwargs["loss_mask_sum"]})
 
+        self._compute_rollout_advantages(**kwargs)
         rollout_metrics = compute_rollout_metrics(self.rollout_batch)
         rollout_metrics.update(self._group_success_metrics)
         return rollout_metrics
+
+    def _compute_rollout_advantages(self, **kwargs) -> None:
+        self.rollout_batch.update(calculate_adv_and_returns(**kwargs))
 
     @Worker.timer("actor/compute_opd_teacher_logprobs")
     def compute_opd_teacher_logprobs(self) -> None:
@@ -730,6 +731,22 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
 
         return mean_metric_dict
 
+    def needs_entropy_for_loss(self) -> bool:
+        """Whether the policy loss consumes per-sample entropy.
+
+        Subclasses whose loss uses entropy beyond the global entropy bonus
+        override this to force the forward to compute it.
+        """
+        return False
+
+    def extra_loss_kwargs(
+        self,
+        micro_batch: dict[str, torch.Tensor],
+        output_dict: dict[str, torch.Tensor],
+    ) -> dict:
+        """Extra keyword arguments forwarded to the policy loss."""
+        return {}
+
     def train_micro_batch(
         self,
         micro_batch: dict[str, torch.Tensor],
@@ -774,6 +791,7 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
         compute_entropy = (
             self.cfg.algorithm.entropy_bonus > 0
             or self.cfg.algorithm.get("log_entropy_metrics", False)
+            or self.needs_entropy_for_loss()
         )
         with self.amp_context:
             output_dict = self.model(
@@ -824,6 +842,8 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
             loss_kwargs["importance_sampling_clip"] = (
                 self.cfg.algorithm.importance_sampling_clip
             )
+
+        loss_kwargs.update(self.extra_loss_kwargs(micro_batch, output_dict))
 
         if SupportedModel(self.cfg.actor.model.model_type) in [
             SupportedModel.GR00T_N1D6,

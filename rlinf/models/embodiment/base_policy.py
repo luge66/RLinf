@@ -14,6 +14,7 @@
 
 from abc import ABC, abstractmethod
 from enum import Enum
+from typing import Any, Literal
 
 
 class ForwardType(Enum):
@@ -83,6 +84,12 @@ class BasePolicy(ABC):
 
     @abstractmethod
     def predict_action_batch(self, **kwargs): ...
+
+    def rollout_action_kwargs(
+        self, mode: Literal["train", "eval"], sampling_kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Adapt the rollout worker's sampling arguments to this policy."""
+        return sampling_kwargs
 
     def enable_torch_compile(
         self,
